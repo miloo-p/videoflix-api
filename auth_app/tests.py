@@ -1,7 +1,13 @@
-from django.contrib.auth import authenticate, get_user_model
-from django.db import IntegrityError, transaction
-from django.test import TestCase
+import re
 
+from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.tokens import default_token_generator
+from django.core import mail
+from django.db import IntegrityError, transaction
+from django.test import TestCase, override_settings
+from django.utils.http import urlsafe_base64_decode
+from rest_framework import status
+from rest_framework.test import APITestCase
 User = get_user_model()
 
 EMAIL = "max@example.com"
@@ -67,3 +73,90 @@ class EntrypointSuperuserTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, "/admin/")
+
+
+FRONTEND_URL = "http://frontend.test"
+LINK_PATTERN = re.compile(r"/pages/auth/activate\.html\?uid=([\w-]+)&token=([\w-]+)")
+
+
+@override_settings(FRONTEND_URL=FRONTEND_URL)
+class RegisterTests(APITestCase):
+    """POST /api/register/ (API doc line 6)."""
+
+    url = "/api/register/"
+    payload = {
+        "email": EMAIL,
+        "password": PASSWORD,
+        "confirmed_password": PASSWORD,
+        "privacy_policy": "on",
+    }
+
+    def register(self, **changes):
+        return self.client.post(self.url, {**self.payload, **changes}, format="json")
+
+    def test_returns_201_with_exact_body(self):
+        response = self.register()
+        user = User.objects.get(email=EMAIL)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(set(response.data), {"user", "token"})
+        self.assertEqual(response.data["user"], {"id": user.id, "email": EMAIL})
+
+    def test_user_is_inactive_with_email_as_username(self):
+        self.register()
+        user = User.objects.get(email=EMAIL)
+        self.assertFalse(user.is_active)
+        self.assertEqual(user.username, EMAIL)
+
+    def test_password_is_hashed(self):
+        self.register()
+        user = User.objects.get(email=EMAIL)
+        self.assertNotEqual(user.password, PASSWORD)
+        self.assertTrue(user.check_password(PASSWORD))
+
+    def test_response_token_is_a_valid_activation_token(self):
+        response = self.register()
+        user = User.objects.get(email=EMAIL)
+        self.assertTrue(default_token_generator.check_token(user, response.data["token"]))
+
+    def test_sends_exactly_one_mail_to_the_user(self):
+        self.register()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [EMAIL])
+
+    def test_mail_text_contains_frontend_activation_link(self):
+        self.register()
+        user = User.objects.get(email=EMAIL)
+        match = LINK_PATTERN.search(mail.outbox[0].body)
+        self.assertIsNotNone(match, "no activation link in the mail text")
+        self.assertIn(FRONTEND_URL + match.group(0), mail.outbox[0].body)
+        self.assertEqual(urlsafe_base64_decode(match.group(1)).decode(), str(user.pk))
+        self.assertTrue(default_token_generator.check_token(user, match.group(2)))
+
+    def test_mail_has_html_version_with_link(self):
+        self.register()
+        html = [content for content, mimetype in mail.outbox[0].alternatives if mimetype == "text/html"]
+        self.assertEqual(len(html), 1, "no HTML alternative in the mail")
+        self.assertIn("/pages/auth/activate.html?uid=", html[0])
+
+    def test_duplicate_email_returns_400_with_generic_message(self):
+        User.objects.create_user(username="other", email=EMAIL, password=PASSWORD)
+        response = self.register()
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertNotIn("exist", str(response.data).lower())
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_password_mismatch_returns_400(self):
+        response = self.register(confirmed_password="Anders-12345!")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(User.objects.exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_invalid_email_returns_400(self):
+        response = self.register(email="no-mail")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(User.objects.exists())
+
+    def test_missing_fields_return_400(self):
+        response = self.client.post(self.url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

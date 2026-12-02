@@ -1,0 +1,20 @@
+from django.conf import settings
+from django.contrib.auth.tokens import default_token_generator
+from django.core.mail import send_mail
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
+
+
+def send_activation_email(user):
+    """Builds the activation link, sends it to the user and returns the token."""
+    token = default_token_generator.make_token(user)
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    link = f"{settings.FRONTEND_URL}/pages/auth/activate.html?uid={uid}&token={token}"
+    send_mail(
+        "Confirm your email",
+        f"Please activate your Videoflix account: {link}",
+        None,
+        [user.email],
+        html_message=f'<a href="{link}">Activate account</a>',
+    )
+    return token
