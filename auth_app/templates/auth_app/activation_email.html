@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Confirm your email</title>
+  </head>
+  <body style="margin: 0; padding: 0; background-color: #ffffff">
+    <div
+      style="
+        max-width: 600px;
+        margin: 0 auto;
+        padding: 24px;
+        font-family: Arial, sans-serif;
+        font-size: 16px;
+        line-height: 1.5;
+        color: #000000;
+      "
+    >
+      <img src="{{ logo_url }}" alt="Videoflix" width="260" style="display: block; margin: 0 auto 32px" />
+
+      <p style="margin: 0">Dear <span style="color: #2e3edf">{{ user.email }}</span>,</p>
+      <p style="margin: 0 0 24px">
+        Thank you for registering with <span style="color: #2e3edf">Videoflix</span>. To complete your
+        registration and verify your email address, please click the link below:
+      </p>
+
+      <a
+        href="{{ link }}"
+        style="
+          display: inline-block;
+          padding: 12px 24px;
+          background-color: #2e3edf;
+          color: #ffffff;
+          border-radius: 40px;
+          font-size: 18px;
+          font-weight: bold;
+          text-decoration: none;
+        "
+      >
+        Activate account
+      </a>
+
+      <p style="margin: 24px 0">If you did not create an account with us, please disregard this email.</p>
+      <p style="margin: 0 0 24px">Best regards,</p>
+      <p style="margin: 0">Your Videoflix Team.</p>
+    </div>
+  </body>
+</html>

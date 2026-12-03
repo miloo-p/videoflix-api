@@ -175,3 +175,5 @@ MAILERS = {
 
 AUTH_USER_MODEL = "auth_app.VideoflixUser"
 FRONTEND_URL = os.getenv("FRONTEND_URL", default="http://127.0.0.1:5500")
+BACKEND_URL = os.getenv("BACKEND_URL", default="http://127.0.0.1:8000")
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", default="Videoflix <info@videoflix.com>")

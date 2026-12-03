@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
 from django.core.mail import send_mail
+from django.template.loader import render_to_string
+from django.templatetags.static import static
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
@@ -10,11 +12,16 @@ def send_activation_email(user):
     token = default_token_generator.make_token(user)
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     link = f"{settings.FRONTEND_URL}/pages/auth/activate.html?uid={uid}&token={token}"
+    logo_url = f"{settings.BACKEND_URL}{static('auth_app/images/logo.png')}"
+    html = render_to_string(
+        "auth_app/activation_email.html",
+        {"user": user, "link": link, "logo_url": logo_url},
+    )
     send_mail(
         "Confirm your email",
         f"Please activate your Videoflix account: {link}",
         None,
         [user.email],
-        html_message=f'<a href="{link}">Activate account</a>',
+        html_message=html,
     )
     return token
