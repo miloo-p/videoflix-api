@@ -3,6 +3,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.views import TokenObtainPairView
 
 from auth_app.utils import get_user_from_uid, send_activation_email
 
@@ -37,3 +38,31 @@ class ActivationView(APIView):
         user.is_active = True
         user.save(update_fields=["is_active"])
         return Response({"message": "Account successfully activated."})
+
+
+class LoginView(TokenObtainPairView):
+    """Logs a user in and sets the JWT tokens as HttpOnly cookies."""
+
+    def post(self, request, *args, **kwargs):
+        """Checks email and password, returns the user and sets both token cookies."""
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.user
+        response = Response(
+            {"detail": "Login successful", "user": {"id": user.id, "username": user.username}}
+        )
+        response.set_cookie(
+            "access_token",
+            serializer.validated_data["access"],
+            httponly=True,
+            secure=True,
+            samesite="Lax",
+        )
+        response.set_cookie(
+            "refresh_token",
+            serializer.validated_data["refresh"],
+            httponly=True,
+            secure=True,
+            samesite="Lax",
+        )
+        return response

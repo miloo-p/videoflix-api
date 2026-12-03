@@ -9,6 +9,7 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import status
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import AccessToken
 
 
 User = get_user_model()
@@ -206,3 +207,54 @@ class ActivateTests(APITestCase):
 
     def test_uid_that_is_not_a_number_returns_400(self):
         self.assert_failed(self.activate(urlsafe_base64_encode(b"abc"), self.token))
+
+
+class LoginTests(APITestCase):
+    """POST /api/login/ (API doc line 75)."""
+
+    url = "/api/login/"
+
+    def setUp(self):
+        self.user = User.objects.create_user(username=EMAIL, email=EMAIL, password=PASSWORD)
+
+    def login(self, email=EMAIL, password=PASSWORD):
+        return self.client.post(self.url, {"email": email, "password": password}, format="json")
+
+    def assert_rejected(self, response):
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn("access_token", response.cookies)
+        self.assertNotIn("refresh_token", response.cookies)
+
+    def test_returns_200_with_exact_body(self):
+        response = self.login()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        expected = {"detail": "Login successful", "user": {"id": self.user.id, "username": EMAIL}}
+        self.assertEqual(response.data, expected)
+
+    def test_sets_httponly_token_cookies(self):
+        response = self.login()
+        for name in ("access_token", "refresh_token"):
+            self.assertTrue(response.cookies[name].value, f"{name} is empty")
+            self.assertTrue(response.cookies[name]["httponly"], f"{name} is not HttpOnly")
+
+    def test_access_cookie_belongs_to_user(self):
+        token = AccessToken(self.login().cookies["access_token"].value)
+        self.assertEqual(str(token["user_id"]), str(self.user.id))
+
+    def test_access_token_outlives_frontend_refresh_interval(self):
+        token = AccessToken(self.login().cookies["access_token"].value)
+        self.assertGreater(token["exp"] - token["iat"], 20 * 60)
+
+    def test_wrong_password_returns_401_without_cookies(self):
+        self.assert_rejected(self.login(password="Falsch-12345!"))
+
+    def test_inactive_user_returns_401_without_cookies(self):
+        self.user.is_active = False
+        self.user.save()
+        self.assert_rejected(self.login())
+
+    def test_unknown_email_gets_same_answer_as_wrong_password(self):
+        unknown = self.login(email="nobody@example.com")
+        wrong = self.login(password="Falsch-12345!")
+        self.assert_rejected(unknown)
+        self.assertEqual(unknown.data, wrong.data)
