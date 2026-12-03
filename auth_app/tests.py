@@ -9,7 +9,7 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import status
 from rest_framework.test import APITestCase
-from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 
 User = get_user_model()
@@ -258,3 +258,97 @@ class LoginTests(APITestCase):
         wrong = self.login(password="Falsch-12345!")
         self.assert_rejected(unknown)
         self.assertEqual(unknown.data, wrong.data)
+
+
+class CookieTokenTestCase(APITestCase):
+    """Shared setup: an active user and a refresh token for the cookie."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username=EMAIL, email=EMAIL, password=PASSWORD)
+        self.refresh = RefreshToken.for_user(self.user)
+
+    def set_refresh_cookie(self, value=None):
+        self.client.cookies["refresh_token"] = value or str(self.refresh)
+
+
+class TokenRefreshTests(CookieTokenTestCase):
+    """POST /api/token/refresh/ (API doc line 138)."""
+
+    url = "/api/token/refresh/"
+
+    def refresh_access(self):
+        return self.client.post(self.url, {}, format="json")
+
+    def test_returns_200_with_exact_body(self):
+        self.set_refresh_cookie()
+        response = self.refresh_access()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(set(response.data), {"detail", "access"})
+        self.assertEqual(response.data["detail"], "Token refreshed")
+
+    def test_body_access_is_a_valid_token_of_the_user(self):
+        self.set_refresh_cookie()
+        token = AccessToken(self.refresh_access().data["access"])
+        self.assertEqual(str(token["user_id"]), str(self.user.id))
+
+    def test_sets_new_httponly_access_cookie(self):
+        self.set_refresh_cookie()
+        response = self.refresh_access()
+        cookie = response.cookies["access_token"]
+        self.assertEqual(cookie.value, response.data["access"])
+        self.assertTrue(cookie["httponly"], "access_token is not HttpOnly")
+
+    def test_missing_refresh_cookie_returns_400(self):
+        response = self.refresh_access()
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertNotIn("access_token", response.cookies)
+
+    def test_invalid_refresh_cookie_returns_401(self):
+        self.set_refresh_cookie("not-a-token")
+        response = self.refresh_access()
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn("access_token", response.cookies)
+
+    def test_access_token_in_refresh_cookie_returns_401(self):
+        self.set_refresh_cookie(str(self.refresh.access_token))
+        self.assertEqual(self.refresh_access().status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class LogoutTests(CookieTokenTestCase):
+    """POST /api/logout/ (API doc line 110)."""
+
+    url = "/api/logout/"
+    message = "Logout successful! All tokens will be deleted. Refresh token is now invalid."
+
+    def logout(self):
+        return self.client.post(self.url, {}, format="json")
+
+    def test_returns_200_with_exact_body(self):
+        self.set_refresh_cookie()
+        response = self.logout()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"detail": self.message})
+
+    def test_works_with_refresh_cookie_only(self):
+        self.set_refresh_cookie()
+        self.assertNotIn("access_token", self.client.cookies)
+        self.assertEqual(self.logout().status_code, status.HTTP_200_OK)
+
+    def test_deletes_both_token_cookies(self):
+        self.client.cookies["access_token"] = str(self.refresh.access_token)
+        self.set_refresh_cookie()
+        response = self.logout()
+        for name in ("access_token", "refresh_token"):
+            self.assertIn(name, response.cookies, f"{name} is not deleted")
+            self.assertEqual(response.cookies[name].value, "")
+            self.assertEqual(response.cookies[name]["max-age"], 0)
+
+    def test_refresh_token_is_blacklisted(self):
+        self.set_refresh_cookie()
+        self.logout()
+        self.set_refresh_cookie()
+        response = self.client.post("/api/token/refresh/", {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_missing_refresh_cookie_returns_400(self):
+        self.assertEqual(self.logout().status_code, status.HTTP_400_BAD_REQUEST)
