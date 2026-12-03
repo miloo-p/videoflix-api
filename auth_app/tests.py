@@ -5,9 +5,12 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core import mail
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
-from django.utils.http import urlsafe_base64_decode
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import status
 from rest_framework.test import APITestCase
+
+
 User = get_user_model()
 
 EMAIL = "max@example.com"
@@ -160,3 +163,46 @@ class RegisterTests(APITestCase):
     def test_missing_fields_return_400(self):
         response = self.client.post(self.url, {}, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ActivateTests(APITestCase):
+    """GET /api/activate/<uidb64>/<token>/ (API doc line 42)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username=EMAIL, email=EMAIL, password=PASSWORD, is_active=False
+        )
+        self.uid = urlsafe_base64_encode(force_bytes(self.user.pk))
+        self.token = default_token_generator.make_token(self.user)
+
+    def activate(self, uid, token):
+        return self.client.get(f"/api/activate/{uid}/{token}/")
+
+    def assert_failed(self, response):
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("message", response.data)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+    def test_valid_link_activates_user(self):
+        response = self.activate(self.uid, self.token)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"message": "Account successfully activated."})
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_active)
+
+    def test_wrong_token_returns_400(self):
+        self.assert_failed(self.activate(self.uid, "wrong-token"))
+
+    def test_token_of_other_user_returns_400(self):
+        other = User.objects.create_user(username="o@example.com", email="o@example.com")
+        self.assert_failed(self.activate(self.uid, default_token_generator.make_token(other)))
+
+    def test_unknown_user_returns_400(self):
+        self.assert_failed(self.activate(urlsafe_base64_encode(b"9999"), self.token))
+
+    def test_uid_that_is_not_base64_returns_400(self):
+        self.assert_failed(self.activate("abc", self.token))
+
+    def test_uid_that_is_not_a_number_returns_400(self):
+        self.assert_failed(self.activate(urlsafe_base64_encode(b"abc"), self.token))
