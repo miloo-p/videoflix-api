@@ -1,3 +1,4 @@
+from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
 from rest_framework import status
 from rest_framework.permissions import AllowAny
@@ -7,9 +8,9 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
-from auth_app.utils import get_user_from_uid, send_activation_email
+from auth_app.utils import get_user_from_uid, send_activation_email, send_password_reset_email
 
-from .serializers import RegistrationSerializer
+from .serializers import PasswordResetSerializer, RegistrationSerializer
 
 
 class RegistrationView(APIView):
@@ -116,3 +117,18 @@ class LogoutView(APIView):
         response.delete_cookie("access_token")
         response.delete_cookie("refresh_token")
         return response
+
+
+class PasswordResetView(APIView):
+    """Sends a password reset link if the email belongs to a user."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        """Always answers the same, so nobody can probe which emails exist."""
+        serializer = PasswordResetSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = get_user_model().objects.filter(email=serializer.validated_data["email"]).first()
+        if user:
+            send_password_reset_email(user)
+        return Response({"detail": "An email has been sent to reset your password."})

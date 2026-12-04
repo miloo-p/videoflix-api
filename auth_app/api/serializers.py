@@ -33,3 +33,9 @@ class RegistrationSerializer(serializers.Serializer):
             password=validated_data["password"],
             is_active=False,
         )
+
+
+class PasswordResetSerializer(serializers.Serializer):
+    """Validates the email for a password reset request."""
+
+    email = serializers.EmailField()

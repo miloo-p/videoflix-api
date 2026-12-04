@@ -352,3 +352,59 @@ class LogoutTests(CookieTokenTestCase):
 
     def test_missing_refresh_cookie_returns_400(self):
         self.assertEqual(self.logout().status_code, status.HTTP_400_BAD_REQUEST)
+
+
+RESET_LINK_PATTERN = re.compile(r"/pages/auth/confirm_password\.html\?uid=([\w-]+)&token=([\w-]+)")
+
+
+@override_settings(FRONTEND_URL=FRONTEND_URL)
+class PasswordResetTests(APITestCase):
+    """POST /api/password_reset/ (API doc line 169, checklist line 97)."""
+
+    url = "/api/password_reset/"
+    body = {"detail": "An email has been sent to reset your password."}
+
+    def setUp(self):
+        self.user = User.objects.create_user(username=EMAIL, email=EMAIL, password=PASSWORD)
+
+    def request_reset(self, email=EMAIL):
+        return self.client.post(self.url, {"email": email}, format="json")
+
+    def test_known_email_returns_200_with_exact_body(self):
+        response = self.request_reset()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, self.body)
+
+    def test_sends_exactly_one_mail_to_the_user(self):
+        self.request_reset()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [EMAIL])
+
+    def test_mail_text_contains_frontend_reset_link(self):
+        self.request_reset()
+        match = RESET_LINK_PATTERN.search(mail.outbox[0].body)
+        self.assertIsNotNone(match, "no reset link in the mail text")
+        self.assertIn(FRONTEND_URL + match.group(0), mail.outbox[0].body)
+        self.assertEqual(urlsafe_base64_decode(match.group(1)).decode(), str(self.user.pk))
+        self.assertTrue(default_token_generator.check_token(self.user, match.group(2)))
+
+    def test_mail_has_html_version_with_reset_link(self):
+        self.request_reset()
+        html = [content for content, mimetype in mail.outbox[0].alternatives if mimetype == "text/html"]
+        self.assertEqual(len(html), 1, "no HTML alternative in the mail")
+        self.assertIn("/pages/auth/confirm_password.html?uid=", html[0])
+
+    def test_unknown_email_gets_same_answer_without_mail(self):
+        response = self.request_reset(email="nobody@example.com")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, self.body)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_invalid_email_returns_400_without_mail(self):
+        response = self.request_reset(email="no-mail")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_missing_email_returns_400(self):
+        response = self.client.post(self.url, {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

@@ -183,3 +183,4 @@ DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", default="Videoflix <info@vi
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
 }
+PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
