@@ -10,7 +10,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from auth_app.utils import get_user_from_uid, send_activation_email, send_password_reset_email
 
-from .serializers import PasswordResetSerializer, RegistrationSerializer
+from .serializers import PasswordConfirmSerializer, PasswordResetSerializer, RegistrationSerializer
 
 
 class RegistrationView(APIView):
@@ -132,3 +132,22 @@ class PasswordResetView(APIView):
         if user:
             send_password_reset_email(user)
         return Response({"detail": "An email has been sent to reset your password."})
+
+
+class PasswordConfirmView(APIView):
+    """Sets a new password via the link from the reset email."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request, uidb64, token):
+        """Checks uid and token, then saves the new password."""
+        user = get_user_from_uid(uidb64)
+        if user is None or not default_token_generator.check_token(user, token):
+            return Response(
+                {"detail": "Password reset failed."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        serializer = PasswordConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user.set_password(serializer.validated_data["new_password"])
+        user.save(update_fields=["password"])
+        return Response({"detail": "Your Password has been successfully reset."})

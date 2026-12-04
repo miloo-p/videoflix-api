@@ -408,3 +408,60 @@ class PasswordResetTests(APITestCase):
     def test_missing_email_returns_400(self):
         response = self.client.post(self.url, {}, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class PasswordConfirmTests(APITestCase):
+    """POST /api/password_confirm/<uidb64>/<token>/ (API doc line 199)."""
+
+    new_password = "Neu-Sicher-678!"
+
+    def setUp(self):
+        self.user = User.objects.create_user(username=EMAIL, email=EMAIL, password=PASSWORD)
+        self.uid = urlsafe_base64_encode(force_bytes(self.user.pk))
+        self.token = default_token_generator.make_token(self.user)
+
+    def confirm(self, uid=None, token=None, new_password=None, confirm_password=None):
+        new_password = new_password or self.new_password
+        body = {"new_password": new_password, "confirm_password": confirm_password or new_password}
+        url = f"/api/password_confirm/{uid or self.uid}/{token or self.token}/"
+        return self.client.post(url, body, format="json")
+
+    def assert_password_unchanged(self, response):
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(PASSWORD))
+
+    def test_returns_200_with_exact_body(self):
+        response = self.confirm()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"detail": "Your Password has been successfully reset."})
+
+    def test_new_password_works_and_old_does_not(self):
+        self.confirm()
+        self.user.refresh_from_db()
+        self.assertNotEqual(self.user.password, self.new_password)
+        self.assertTrue(self.user.check_password(self.new_password))
+        self.assertFalse(self.user.check_password(PASSWORD))
+
+    def test_token_cannot_be_used_twice(self):
+        self.confirm()
+        response = self.confirm(new_password="Dritt-Sicher-999!")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.new_password))
+
+    def test_password_mismatch_returns_400_and_keeps_password(self):
+        self.assert_password_unchanged(self.confirm(confirm_password="Anders-12345!"))
+
+    def test_invalid_token_returns_400_and_keeps_password(self):
+        self.assert_password_unchanged(self.confirm(token="abc-123"))
+
+    def test_uid_that_is_not_base64_returns_400(self):
+        self.assert_password_unchanged(self.confirm(uid="abc"))
+
+    def test_uid_of_unknown_user_returns_400(self):
+        self.assert_password_unchanged(self.confirm(uid=urlsafe_base64_encode(force_bytes(9999))))
+
+    def test_missing_fields_return_400(self):
+        url = f"/api/password_confirm/{self.uid}/{self.token}/"
+        self.assert_password_unchanged(self.client.post(url, {}, format="json"))
