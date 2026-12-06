@@ -168,11 +168,24 @@ AUTH_PASSWORD_VALIDATORS = [
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
-MAILERS = {
-    "default": {
-        "BACKEND": "django.core.mail.backends.console.EmailBackend",
-    },
-}
+smtp_host = os.getenv("EMAIL_HOST", default="")
+
+if smtp_host in ("", "smtp.example.com"):
+    MAILERS = {"default": {"BACKEND": "django.core.mail.backends.console.EmailBackend"}}
+else:
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {
+                "host": smtp_host,
+                "port": int(os.getenv("EMAIL_PORT", default="587")),
+                "username": os.getenv("EMAIL_HOST_USER", default=""),
+                "password": os.getenv("EMAIL_HOST_PASSWORD", default=""),
+                "use_tls": os.getenv("EMAIL_USE_TLS", default="True") == "True",
+                "use_ssl": os.getenv("EMAIL_USE_SSL", default="False") == "True",
+            },
+        }
+    }
 
 
 AUTH_USER_MODEL = "auth_app.VideoflixUser"
