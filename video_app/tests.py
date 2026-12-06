@@ -8,6 +8,9 @@ from unittest.mock import patch
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from rest_framework import status
+from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from rq.queue import Queue
 
 from video_app.models import Video
@@ -208,3 +211,96 @@ class ConvertVideoTests(TestCase):
             convert_video(self.video.id)
         self.video.refresh_from_db()
         self.assertFalse(self.video.thumbnail)
+
+
+EMAIL = "max@example.com"
+PASSWORD = "Sicher-12345!"
+DOC_FIELDS = {"id", "created_at", "title", "description", "thumbnail_url", "category"}
+
+
+@patch.object(Queue, "enqueue_call")
+class VideoListTests(APITestCase):
+    """GET /api/video/ (API doc line 237): JWT from the access_token cookie required."""
+
+    url = "/api/video/"
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username=EMAIL, email=EMAIL, password=PASSWORD)
+        with patch.object(Queue, "enqueue_call"):
+            self.video = create_video(thumbnail="thumbnails/1.jpg")
+
+    def login_with_cookie(self):
+        self.client.cookies["access_token"] = str(AccessToken.for_user(self.user))
+
+    def get_list(self):
+        return self.client.get(self.url)
+
+    def test_without_cookie_returns_401(self, mock_enqueue):
+        self.assertEqual(self.get_list().status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_invalid_cookie_returns_401(self, mock_enqueue):
+        self.client.cookies["access_token"] = "not-a-token"
+        self.assertEqual(self.get_list().status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_cookies_from_login_give_access(self, mock_enqueue):
+        self.client.post("/api/login/", {"email": EMAIL, "password": PASSWORD}, format="json")
+        self.assertEqual(self.get_list().status_code, status.HTTP_200_OK)
+
+    def test_returns_plain_list_with_exact_doc_fields(self, mock_enqueue):
+        self.login_with_cookie()
+        response = self.get_list()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsInstance(response.data, list, "no pagination: the frontend expects a plain list")
+        self.assertEqual(set(response.data[0]), DOC_FIELDS)
+
+    def test_returns_video_values(self, mock_enqueue):
+        self.login_with_cookie()
+        item = self.get_list().data[0]
+        self.assertEqual(item["id"], self.video.id)
+        self.assertEqual(item["title"], "Movie Title")
+        self.assertEqual(item["description"], "Movie Description")
+        self.assertEqual(item["category"], "Drama")
+        self.assertTrue(item["created_at"])
+
+    def test_thumbnail_url_is_absolute(self, mock_enqueue):
+        self.login_with_cookie()
+        item = self.get_list().data[0]
+        self.assertEqual(item["thumbnail_url"], "http://testserver/media/thumbnails/1.jpg")
+
+    def test_video_without_thumbnail_does_not_break_the_list(self, mock_enqueue):
+        unconverted = create_video(title="Still converting")
+        self.login_with_cookie()
+        response = self.get_list()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        listed = [item for item in response.data if item["id"] == unconverted.id]
+        if listed:
+            self.assertIsNone(listed[0]["thumbnail_url"])
+
+    def test_newest_video_comes_first(self, mock_enqueue):
+        newer = create_video(title="Newer", thumbnail="thumbnails/2.jpg")
+        Video.objects.filter(pk=self.video.pk).update(created_at="2023-01-01T12:00:00Z")
+        self.login_with_cookie()
+        ids = [item["id"] for item in self.get_list().data]
+        self.assertEqual(ids, [newer.id, self.video.id])
+
+
+class StaleAccessCookieTests(APITestCase):
+    """An expired access_token cookie must not block the public auth endpoints."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username=EMAIL, email=EMAIL, password=PASSWORD)
+        self.client.cookies["access_token"] = "expired-or-broken"
+
+    def test_logout_still_works(self):
+        self.client.cookies["refresh_token"] = str(RefreshToken.for_user(self.user))
+        response = self.client.post("/api/logout/", {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_register_still_works(self):
+        body = {"email": "new@example.com", "password": PASSWORD, "confirmed_password": PASSWORD}
+        response = self.client.post("/api/register/", body, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_password_reset_still_works(self):
+        response = self.client.post("/api/password_reset/", {"email": EMAIL}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
