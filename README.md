@@ -34,6 +34,12 @@ The API runs at `http://127.0.0.1:8000/api/`.
 - `EMAIL_HOST` left at the template value: emails are printed to the log (`docker compose logs web`).
 - Real `EMAIL_*` values: emails are sent via SMTP.
 
+The log shows the mail quoted-printable encoded, so the link is split and contains `=3D`. This prints the latest activation or password reset link ready to open:
+
+```bash
+docker compose logs web --no-log-prefix | docker compose exec -T web python -c 'import sys,quopri,re; t=quopri.decodestring(sys.stdin.buffer.read()).decode(errors="ignore"); print(re.findall(r"http://\S*(?:activate|confirm_password)\.html\?uid=[\w-]+&token=[\w-]+", t)[-1])'
+```
+
 Optional `.env` variables for the links in emails:
 
 | Variable | Default |
