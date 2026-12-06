@@ -63,3 +63,17 @@ def create_thumbnail(video):
     subprocess.run(command, check=True)
     video.thumbnail.name = name
     video.save(update_fields=["thumbnail"])
+
+
+CONTENT_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".ts": "video/MP2T"}
+
+
+def get_hls_file(movie_id, resolution, filename):
+    """Returns (path, content type) of an existing HLS file, or None for anything else."""
+    suffix = Path(filename).suffix
+    if resolution not in RESOLUTIONS or suffix not in CONTENT_TYPES:
+        return None
+    path = Path(settings.MEDIA_ROOT) / "hls" / str(movie_id) / resolution / filename
+    if not path.is_file():
+        return None
+    return path, CONTENT_TYPES[suffix]

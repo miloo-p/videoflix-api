@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from django.contrib import admin
 from django.contrib.auth import get_user_model
+from django.core.signals import request_finished
+from django.db import close_old_connections
 from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -304,3 +306,95 @@ class StaleAccessCookieTests(APITestCase):
     def test_password_reset_still_works(self):
         response = self.client.post("/api/password_reset/", {"email": EMAIL}, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+
+MANIFEST = b"#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:10.0,\n000.ts\n#EXT-X-ENDLIST\n"
+SEGMENT = b"\x47fake-ts-bytes"
+
+
+@patch.object(Queue, "enqueue_call")
+class HlsFileTests(APITestCase):
+    """GET manifest (API doc line 280) and segments (line 308) from MEDIA_ROOT/hls/<id>/<res>/."""
+
+    def setUp(self):
+        self.media_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.media_root, ignore_errors=True)
+        settings_override = override_settings(MEDIA_ROOT=self.media_root)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        with patch.object(Queue, "enqueue_call"):
+            self.video = create_video()
+        self.write(f"hls/{self.video.id}/480p/index.m3u8", MANIFEST)
+        self.write(f"hls/{self.video.id}/480p/000.ts", SEGMENT)
+        user = get_user_model().objects.create_user(username=EMAIL, email=EMAIL, password=PASSWORD)
+        self.client.cookies["access_token"] = str(AccessToken.for_user(user))
+
+    def write(self, relative_path, content):
+        path = Path(self.media_root, relative_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    def fetch(self, url):
+        response = self.client.get(url)
+        body = b"".join(response.streaming_content) if response.streaming else response.content
+        request_finished.disconnect(close_old_connections)
+        try:
+            response.close()
+        finally:
+            request_finished.connect(close_old_connections)
+        return response, body
+
+    def base(self, video_id=None, resolution="480p"):
+        return f"/api/video/{video_id or self.video.id}/{resolution}/"
+
+    def test_manifest_returns_file_with_hls_content_type(self, mock_enqueue):
+        response, body = self.fetch(self.base() + "index.m3u8")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Content-Type"], "application/vnd.apple.mpegurl")
+        self.assertEqual(body, MANIFEST)
+
+    def test_segment_without_slash_as_requested_by_hls_js(self, mock_enqueue):
+        response, body = self.fetch(self.base() + "000.ts")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, "hls.js asks for 000.ts without slash")
+        self.assertEqual(response["Content-Type"], "video/MP2T")
+        self.assertEqual(body, SEGMENT)
+
+    def test_segment_with_slash_as_in_api_doc(self, mock_enqueue):
+        response, body = self.fetch(self.base() + "000.ts/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Content-Type"], "video/MP2T")
+        self.assertEqual(body, SEGMENT)
+
+    def test_without_cookie_returns_401(self, mock_enqueue):
+        self.client.cookies.clear()
+        for name in ("index.m3u8", "000.ts"):
+            with self.subTest(file=name):
+                response, body = self.fetch(self.base() + name)
+                self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_unknown_video_returns_404_even_if_files_exist(self, mock_enqueue):
+        self.write("hls/9999/480p/index.m3u8", MANIFEST)
+        response, body = self.fetch(self.base(video_id=9999) + "index.m3u8")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_manifest_of_unconverted_resolution_returns_404(self, mock_enqueue):
+        response, body = self.fetch(self.base(resolution="720p") + "index.m3u8")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_missing_segment_returns_404(self, mock_enqueue):
+        response, body = self.fetch(self.base() + "999.ts")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_path_traversal_returns_404(self, mock_enqueue):
+        self.write("hls/secret.ts", b"secret")
+        self.write("secret.m3u8", b"secret")
+        for url in (f"/api/video/{self.video.id}/../secret.ts", f"/api/video/{self.video.id}/../../index.m3u8"):
+            with self.subTest(url=url):
+                response, body = self.fetch(url)
+                self.assertNotEqual(body, b"secret")
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_other_files_in_hls_folder_are_not_served(self, mock_enqueue):
+        self.write(f"hls/{self.video.id}/480p/notes.txt", b"not a video file")
+        response, body = self.fetch(self.base() + "notes.txt")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
